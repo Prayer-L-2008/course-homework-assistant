@@ -1,0 +1,52 @@
+{
+  "root": "..",
+  "app_id": "课程作业助手",
+  "display_name": "课程作业助手",
+  "product_name": "课程作业助手",
+  "publisher": "Course Homework Assistant",
+  "description": "湖大 CG 平台作业同步与答案生成桌面应用",
+  "source_dir": ".",
+  "dist_dir": "release",
+  "work_dir": "packaging/build_work",
+  "icon": "build/icon.ico",
+  "version_file": "package.json",
+  "version_regex": "\"version\"\\s*:\\s*\"([^\"]+)\"",
+  "install_subdir": "课程作业助手",
+  "shortcut_name": "课程作业助手",
+  "data_hint": "%APPDATA%\\课程作业助手",
+  "payload_zip_name": "course_assistant_payload.zip",
+  "uninstall_tmp_name": "course_assistant_uninstall_tmp.exe",
+  "installer_name": "课程作业助手-{version}-x64-setup.exe",
+  "source_zip_name": "课程作业助手-{version}-source.zip",
+  "source_zip": {
+    "exclude_dirs": [
+      "release",
+      "build_work",
+      "dist-electron",
+      "dist-renderer",
+      ".tmp",
+      ".electron-cache",
+      ".electron-builder-cache",
+      ".npm-cache"
+    ],
+    "exclude_files": [
+      "build-installer.log",
+      "build-wrapper.log"
+    ],
+    "exclude_ext": [
+      ".pyc",
+      ".log",
+      ".key",
+      ".pem",
+      ".zip",
+      ".exe",
+      ".ico"
+    ],
+    "extra_files": [
+      {
+        "path": "build/icon.ico",
+        "arc": "build/icon.ico"
+      }
+    ]
+  }
+}

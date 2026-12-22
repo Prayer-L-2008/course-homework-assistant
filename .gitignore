@@ -1,0 +1,12 @@
+node_modules/
+dist-electron/
+dist-renderer/
+release/
+.npm-cache/
+.electron-cache/
+.electron-builder-cache/
+.tmp/
+.dev-data/
+test-results/
+packaging/build_work/
+*.log
