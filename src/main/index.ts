@@ -46,6 +46,7 @@ import {
   testApiConnection
 } from './ai/client';
 import { clearCompilerCache, locateCompiler } from './compiler';
+import { handleMainWindowClosed, handleSecondInstance } from './lifecycle';
 import { publishGeneration } from './deliver/writer';
 import { GenerationService } from './generation/service';
 import { SiteBrowser, isAllowedSiteUrl, type LoadedPage } from './site/browser';
@@ -1254,7 +1255,20 @@ function createMainWindow(): void {
   });
 
   win.on('closed', () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow !== win) return;
+    mainWindow = null;
+    handleMainWindowClosed({
+      platform: process.platform,
+      shuttingDown,
+      destroySiteBrowser: () => {
+        try {
+          if (siteBrowser) siteBrowser.destroy();
+        } catch {
+          // ignore window teardown errors
+        }
+      },
+      quitApp: () => app.quit()
+    });
   });
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL;
@@ -1352,11 +1366,7 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    handleSecondInstance({ mainWindow, initialized, shuttingDown, createMainWindow });
   });
 
   app.whenReady().then(async () => {
@@ -1373,11 +1383,11 @@ if (!gotSingleInstanceLock) {
   });
 
   app.on('activate', () => {
-    if (initialized && BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    if (initialized && !shuttingDown && (!mainWindow || mainWindow.isDestroyed())) createMainWindow();
   });
 
   app.on('window-all-closed', () => {
-    if (process.platform !== 'darwin') app.quit();
+    if (process.platform !== 'darwin' && !shuttingDown) app.quit();
   });
 
   app.on('before-quit', () => {
