@@ -1,4 +1,4 @@
-import type { HTMLElement } from 'node-html-parser';
+import { NodeType, type HTMLElement, type Node } from 'node-html-parser';
 import type { DeliveryType, QuestionOption, QuestionType } from '../../shared/types';
 import { normalizeUrl, sha256, shortHash, urlKey } from '../util';
 import {
@@ -252,6 +252,8 @@ interface XijiProblemInfo {
 }
 
 const XIJI_PROBLEM_TYPES: Record<string, XijiProblemInfo> = {
+  'singleoptionlist.jsp': { typeKey: 'single', category: '单选题', label: '单选题', order: -2, pageName: 'singleOptionList.jsp' },
+  'optionlist.jsp': { typeKey: 'multiple', category: '多选题', label: '多选题', order: -1, pageName: 'optionList.jsp' },
   'programlist.jsp': { typeKey: 'program', category: '编程题', label: '编程题', order: 0, pageName: 'programList.jsp' },
   'programlist_ce.jsp': { typeKey: 'ce', category: '编程题', label: '在线编程题', order: 1, pageName: 'programList_ce.jsp' },
   'programfillgaplist.jsp': { typeKey: 'gap', category: '程序填空题', label: '程序填空题', order: 2, pageName: 'programFillGapList.jsp' },
@@ -325,7 +327,7 @@ export function extractXijiProblemLinks(doc: HTMLElement, pageUrl: string): Ques
   }
 
   const html = String((doc as unknown as { outerHTML?: string }).outerHTML ?? '');
-  const regex = /(programList_ce|programList|programFillGapList|programWithInterfaceList)\.jsp\?([^"'\s<>]+)/gi;
+  const regex = /(singleOptionList|optionList|programList_ce|programList|programFillGapList|programWithInterfaceList|fileUploadList)\.jsp\?([^"'\s<>]+)/gi;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(html)) !== null) {
     const fileName = `${match[1]}.jsp`.toLowerCase();
@@ -628,7 +630,7 @@ function hasQuestionDetailMarkers(doc: HTMLElement): boolean {
 function isKnownQuestionUrl(pageUrl: string): boolean {
   const parsed = parseUrlSafe(pageUrl);
   if (!parsed) return false;
-  if (/\/assignment\/(?:problem|question|detail|program|showproblem|oj)/i.test(parsed.pathname)) return true;
+  if (/\/assignment\/(?:problem|question|detail|program|showproblem|oj|singleoptionlist|optionlist|fileuploadlist)/i.test(parsed.pathname)) return true;
   return hasQueryKey(pageUrl, /^(problemid|questionid|programid|ojid|problem_id|question_id)$/i);
 }
 
@@ -769,11 +771,29 @@ function xijiColContentRoot(doc: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * CourseGrading choice pages (singleOptionList.jsp / optionList.jsp) keep the whole question inside a
+ * single `form[name=answerForm...]`. Returning the form keeps the breadcrumb, the "已提交" badge and the
+ * "next question" button out of the statement.
+ */
+function xijiQuizFormRoot(doc: HTMLElement): HTMLElement | null {
+  return inlineQuizForms(doc)[0] ?? null;
+}
+
+function isInlineQuizFormRoot(root: HTMLElement): boolean {
+  if (tagOf(root) !== 'form') return false;
+  const name = root.getAttribute('name') ?? '';
+  const action = root.getAttribute('action') ?? '';
+  return /^answerForm/i.test(name) || /stuAnswerHandler\.jsp/i.test(action);
+}
+
 export function findQuestionContentRoot(doc: HTMLElement): HTMLElement | null {
   const descriptionRoot = xijiDescriptionRoot(doc);
   if (descriptionRoot) return descriptionRoot;
   const colRoot = xijiColContentRoot(doc);
   if (colRoot) return colRoot;
+  const quizFormRoot = xijiQuizFormRoot(doc);
+  if (quizFormRoot) return quizFormRoot;
   const candidates = knownContentCandidates(doc).filter((element) => normalizeInlineText(element.textContent ?? '').length >= 5);
   if (candidates.length > 0) {
     return candidates.sort((a, b) => (b.textContent?.length ?? 0) - (a.textContent?.length ?? 0))[0];
@@ -965,12 +985,37 @@ export function extractInlineQuizQuestion(
   };
 }
 
+function isOptionLine(line: string): boolean {
+  return /^[（(]?\s*[A-Fa-fＡ-Ｆａ-ｆ]\s*[)）]?\s*[.．、:：]\s*\S/.test(line);
+}
+
+const QUIZ_CONTROL_TOKEN = /(?:已提交|未提交|已保存|未保存|提交并继续下一道题|提交并继续|提交答案|重新作答|开始作答|查看解析|下一道题|下一题|上一题|返回|提交|保存)/g;
+
+function isQuizControlLine(line: string): boolean {
+  if (!line.trim()) return false;
+  const rest = line.replace(QUIZ_CONTROL_TOKEN, '').replace(/[\s:：|｜·,，。;；\-—/]+/g, '');
+  return rest.length === 0;
+}
+
 function postProcessContentText(text: string, contentRoot: HTMLElement): string {
   let output = text;
-  const prefix = normalizeInlineText(contentRoot.textContent ?? '').slice(0, 0);
-  void prefix;
   // Remove common leftovers from page chrome when a broad fallback container was used.
   output = output.replace(/^当前位置[:：][^\n]*\n+/g, '');
+  if (isInlineQuizFormRoot(contentRoot)) {
+    // The statement is stored above the option rows. Do not duplicate options here and drop the
+    // controls that surround them; options are extracted separately as structured data.
+    output = output
+      .split(/\r?\n/)
+      .filter((rawLine) => {
+        const line = rawLine.trim();
+        if (!line) return true;
+        if (isOptionLine(line)) return false;
+        if (isQuizControlLine(line)) return false;
+        return true;
+      })
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n');
+  }
   return output.trim();
 }
 
@@ -985,7 +1030,11 @@ function extractOptions(doc: HTMLElement, contentRoot: HTMLElement | null): Ques
   const seen = new Set<string>();
   const labelFor = (id: string): HTMLElement | undefined => {
     if (!id) return undefined;
-    return allElements(doc).find((element) => tagOf(element) === 'label' && (element.getAttribute('for') ?? '') === id);
+    return allElements(doc).find((element) => {
+      if ((element.getAttribute('for') ?? '') !== id) return false;
+      const tag = tagOf(element);
+      return tag === 'label' || (tag === 'span' && /form-check-label/.test(classNameOf(element)));
+    });
   };
   const inputs = allElements(doc).filter((element) => {
     if (tagOf(element) !== 'input') return false;
@@ -1077,7 +1126,66 @@ function decodeBasicHtmlEntities(text: string): string {
     .replace(/&amp;/gi, '&');
 }
 
+/**
+ * Real CourseGrading programFillGapList.jsp pages render the fixed template inside `#cgsoucecode`
+ * as highlighted `code.cgcode` blocks separated by `span.cg_gapwrap` controls. The gap controls
+ * contain the student's current answer (both a <pre> mirror and a <textarea>), which must never be
+ * treated as part of the template. Replace each whole gap control with a `/*__GAPn__*\/` marker.
+ */
+function extractCgsSourceGapTemplate(source: HTMLElement): string {
+  const parts: string[] = [];
+  let gapCount = 0;
+  let maxGap = 0;
+  let codeSeen = false;
+  let pendingGap = 0;
+
+  const walk = (node: Node): void => {
+    if (node.nodeType === NodeType.TEXT_NODE) {
+      const text = (node as unknown as { textContent?: string }).textContent ?? '';
+      if (text.trim()) parts.push(text.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n'));
+      return;
+    }
+    if (node.nodeType !== NodeType.ELEMENT_NODE) return;
+    const element = node as HTMLElement;
+    const tag = tagOf(element);
+    if (tag === 'input') {
+      const name = element.getAttribute('name') ?? '';
+      if (/^answer\d+$/i.test(name)) pendingGap = gapNumberFromName(name, 0);
+      return;
+    }
+    if (classNameOf(element).split(/\s+/).includes('cg_gapwrap')) {
+      gapCount += 1;
+      const textarea = allElements(element).find((child) => tagOf(child) === 'textarea');
+      const number = pendingGap > 0 ? pendingGap : gapNumberFromName(textarea?.getAttribute('name') ?? '', gapCount);
+      pendingGap = 0;
+      maxGap = Math.max(maxGap, number);
+      parts.push(`/*__GAP${number}__*/`);
+      return;
+    }
+    if (tag === 'pre' || tag === 'textarea') return;
+    if (tag === 'code' && classNameOf(element).split(/\s+/).includes('cgcode')) {
+      codeSeen = true;
+      parts.push((element.textContent ?? '').replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n'));
+      return;
+    }
+    for (const child of element.childNodes) walk(child);
+  };
+
+  for (const child of source.childNodes) walk(child);
+  if (!codeSeen || gapCount === 0 || maxGap === 0) return '';
+  const template = parts
+    .join('')
+    .replace(/^\s*\n/, '')
+    .replace(/\s+$/, '');
+  return template.slice(0, 20000);
+}
+
 function extractXijiGapTemplate(doc: HTMLElement): string {
+  const source = allElements(doc).find((element) => idOf(element) === 'cgsoucecode');
+  if (source) {
+    const modern = extractCgsSourceGapTemplate(source);
+    if (modern) return modern;
+  }
   const form = allElements(doc).find(
     (element) =>
       tagOf(element) === 'form' &&
@@ -1303,7 +1411,14 @@ export function parseAssignmentList(doc: HTMLElement, pageUrl: string): ParsedQu
   const seen = new Set<string>();
   const append = (entries: QuestionListEntry[]): void => {
     for (const entry of entries) {
-      const key = entry.questionUrl || `${entry.title}|${entry.number ?? ''}`;
+      // Inline quiz forms on one assignment page share the page URL and are separated by the
+      // `#cg-quiz-<pid>` fragment, which urlKey() intentionally drops. Keep that fragment so
+      // separate inline questions are never merged into one.
+      const key = entry.questionUrl
+        ? entry.questionUrl.includes('#cg-quiz-')
+          ? entry.questionUrl
+          : urlKey(entry.questionUrl)
+        : `${entry.title}|${entry.number ?? ''}`;
       if (seen.has(key)) continue;
       seen.add(key);
       merged.push(entry);
@@ -1338,7 +1453,7 @@ export function extractPageClassification(html: string, pageUrl: string, siteOri
   const xijiAssignmentPage = isXijiAssignmentEntryUrl(pageUrl) && Boolean(xijiAssignId(pageUrl));
   const hasInlineQuiz = inlineQuizEntriesFromDoc(doc, pageUrl).length > 0;
   const hasXijiProblems = extractXijiProblemLinks(doc, pageUrl).length > 0;
-  if (xijiAssignmentPage || hasInlineQuiz || (hasXijiProblems && !questionUrl)) {
+  if (!questionUrl && (xijiAssignmentPage || hasInlineQuiz || hasXijiProblems)) {
     return {
       kind: 'assignment-list',
       login: false,
@@ -1351,7 +1466,7 @@ export function extractPageClassification(html: string, pageUrl: string, siteOri
   const knownContent = knownContentCandidates(doc).length > 0;
   const tableRows = extractTableQuestionItems(doc, pageUrl).items.length;
   const tableHasDetailRows = tableRows > 0 && list.items.some((item) => item.detailUrl || item.category);
-  if (tableRows > 0 && (tableHasDetailRows || list.items.length >= 2 || detailMarkers === true)) {
+  if (!questionUrl && tableRows > 0 && (tableHasDetailRows || list.items.length >= 2 || detailMarkers === true)) {
     return {
       kind: 'assignment-list',
       login: false,
@@ -1364,7 +1479,7 @@ export function extractPageClassification(html: string, pageUrl: string, siteOri
   if (questionUrl || (knownContent && (detailMarkers || knownContent)) || (detailMarkers && list.items.length === 1)) {
     return { kind: 'question', login: false, title, courseName: detectCourseName(doc, pageUrl), warnings: [] };
   }
-  if (tableRows > 0) {
+  if (!questionUrl && tableRows > 0) {
     return {
       kind: 'assignment-list',
       login: false,

@@ -82,6 +82,32 @@ export interface Assignment {
   questionsSyncedAt?: string;
 }
 
+const GAP_MARKER_RE = /\/\*__GAP(\d+)__\*\//;
+
+/**
+ * True when questions in the local library were saved by an older parser and are missing
+ * data that the current parser can read from the platform (multiple-choice options or the
+ * real program-fill code template). Such assignments are re-read automatically instead of
+ * reusing the incomplete cache.
+ */
+export function hasStaleQuestionCache(questions: Question[]): boolean {
+  return questions.some((question) => {
+    const choice =
+      question.type === 'single-choice' || question.type === 'multiple-choice' || question.type === 'true-false';
+    if (
+      choice &&
+      question.options.length === 0 &&
+      /(?:^|\/)(?:single)?optionList\.jsp/i.test(question.sourceUrl)
+    ) {
+      return true;
+    }
+    if (question.type === 'code-fill' && /programFillGapList\.jsp/i.test(question.sourceUrl)) {
+      return !GAP_MARKER_RE.test(question.codeTemplate);
+    }
+    return false;
+  });
+}
+
 export interface Course {
   id: string;
   name: string;

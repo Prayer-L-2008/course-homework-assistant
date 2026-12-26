@@ -102,10 +102,12 @@ describe('GenerationService selective generation', () => {
     expect(sent).toContain('选择题 1');
     expect(sent).not.toContain('第二题的题干');
 
-    const folder = join(finished.outputDir!, '选择题 1');
+    // Delivery is organized as <题型>/<题目>/<答案 files>; there is no bookkeeping file in the delivery folder.
+    const folder = join(finished.outputDir!, '单选题', '选择题 1');
     expect((await readdir(folder)).sort()).toEqual(['答案.txt', '讲解.txt'].sort());
     expect(await readFile(join(folder, '答案.txt'), 'utf8')).toContain('B');
     expect(await readFile(join(folder, '讲解.txt'), 'utf8')).toContain('因为选项乙正确');
+    expect((await readdir(finished.outputDir!)).sort()).toEqual(['单选题']);
 
     chatMock.mockResolvedValue({
       text: JSON.stringify({ answer: 'A', explanation: '不应交付的讲解内容。' }),
@@ -115,10 +117,10 @@ describe('GenerationService selective generation', () => {
     const finishedSecond = await waitForFinished(generationStore, second.id);
     expect(finishedSecond.status).toBe('completed');
     expect(finishedSecond.questions[0].withExplanation).toBe(false);
-    const secondFolder = join(finishedSecond.outputDir!, '选择题 2');
+    const secondFolder = join(finishedSecond.outputDir!, '单选题', '选择题 2');
     expect(await readdir(secondFolder)).toEqual(['答案.txt']);
-    const deliveredDirs = (await readdir(finishedSecond.outputDir!)).filter((name) => name !== '课程作业助手交付.zip');
-    expect(deliveredDirs).toEqual(['选择题 2']);
+    expect(await readFile(join(secondFolder, '答案.txt'), 'utf8')).not.toContain('不应交付的讲解内容');
+    expect((await readdir(finishedSecond.outputDir!)).sort()).toEqual(['单选题']);
     expect(events.some((record) => record.status === 'completed')).toBe(true);
   });
 });

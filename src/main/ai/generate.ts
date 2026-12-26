@@ -44,7 +44,7 @@ const SYSTEM_PROMPT = `你是一名严谨的计算机科学与工科课程作业
 1. 只输出一个 JSON 对象，不要输出 Markdown 代码围栏或 JSON 以外的解释。字段为：
    - "answer": 字符串。非编程题填最终答案；编程/程序补全/代码改错题可留空。
    - "answers": 字符串数组。选择题填选项字母（如 ["A"] 或 ["A","C"]）；判断题填 "对" 或 "错"；填空题按空的顺序每个空一项，不要带序号或"空1"之类前缀。
-   - "code": 字符串。仅程序补全题、代码改错题、编程题使用，必须是完整、可独立编译运行的 C++17 源码（含 #include 与 main，除非题目明确只要求函数片段）；不要把代码放进 Markdown 围栏。程序补全题请给出补全后的完整源码。
+   - "code": 字符串。仅程序补全题、代码改错题、编程题使用，必须是完整、可独立编译运行的 C++17 源码（含 #include 与 main，除非题目明确只要求函数片段）；不要把代码放进 Markdown 围栏。程序补全题若模板包含 /*__GAPn__*/ 空位标记，则必须保持模板其余内容逐字不变，code 留空，改为在 "answers" 中按空位编号从小到大给出每个空的 C++ 代码片段；没有空位标记的程序补全题才给出补全后的完整源码。
    - "explanation": 字符串。简要解题思路；编程题说明算法与复杂度。
    - "files": 数组，仅文件上传题使用。每项为 {"path": "相对路径/文件名", "content": "文件完整文本内容"}，用于生成可直接打包提交的作品文件；其他题型返回 []。
    - "warnings": 字符串数组。题目图片无法辨认、题干缺失、需要外部数据或存在歧义时说明；没有则为 []。
@@ -58,6 +58,72 @@ const SYSTEM_PROMPT = `你是一名严谨的计算机科学与工科课程作业
 
 function choiceLettersFromQuestion(question: Question): string[] {
   return question.options.map((option) => option.key).filter((label) => /^[A-Z]$/i.test(label)).map((label) => label.toUpperCase());
+}
+
+const GAP_MARKER_PATTERN = /\/\*__GAP(\d+)__\*\//g;
+
+/** Sorted, de-duplicated gap numbers referenced by `/*__GAPn__*\/` markers in a template. */
+export function gapNumbersFromTemplate(template: string): number[] {
+  const numbers = new Set<number>();
+  for (const match of template.matchAll(GAP_MARKER_PATTERN)) {
+    const value = Number(match[1]);
+    if (Number.isInteger(value) && value > 0) numbers.add(value);
+  }
+  return [...numbers].sort((a, b) => a - b);
+}
+
+/** True for program-fill questions whose extracted template still has concrete gaps to fill. */
+export function hasGapTemplate(question: Pick<Question, 'type' | 'codeTemplate'>): boolean {
+  return question.type === 'code-fill' && gapNumbersFromTemplate(question.codeTemplate).length > 0;
+}
+
+/** Replace template markers with the model's gap answers, leaving every other character untouched. */
+export function fillCodeTemplate(template: string, gapAnswers: string[]): string {
+  const numbers = gapNumbersFromTemplate(template);
+  const byNumber = new Map<number, string>();
+  numbers.forEach((number, index) => byNumber.set(number, gapAnswers[index] ?? ''));
+  return template.replace(GAP_MARKER_PATTERN, (_match, digits: string) => byNumber.get(Number(digits)) ?? '');
+}
+
+function gapModeInstructions(gapNumbers: number[]): string {
+  return `这是一道程序补全题，必须严格保留题目给出的程序模板：只能填写空位，禁止改写、删减、合并或重写模板中空位以外的任何代码（包括注释、缩进、变量名和已有逻辑）。模板中的 ${gapNumbers.map((number) => `/*__GAP${number}__*/`).join('、')} 是空位标记（共 ${gapNumbers.length} 个空）。请只输出 JSON：answers 按空位编号从小到大依次给出每个空应填入的 C++ 代码片段（第 1 项对应空位 ${gapNumbers[0]}，共 ${gapNumbers.length} 项），每项只写该空要填入的代码，不要包含空位标记；code 留空，answer 可留空，explanation 简述思路。`;
+}
+
+function gapAnswersFromObject(object: Record<string, unknown>, gapNumbers: number[]): string[] {
+  const raw = object.answers ?? object.gaps ?? object.blanks;
+  if (Array.isArray(raw)) {
+    const entries = raw
+      .map((item) => {
+        if (item && typeof item === 'object') {
+          const record = item as Record<string, unknown>;
+          const gapValue = Number(record.gap ?? record.blank ?? record.blankIndex ?? record.index ?? record.number);
+          return {
+            gap: Number.isInteger(gapValue) && gapValue > 0 ? gapValue : undefined,
+            value: stripCodeFences(asString(record.code ?? record.answer ?? record.value ?? record.text ?? record.content))
+          };
+        }
+        return { gap: undefined, value: stripCodeFences(asString(item)) };
+      })
+      .filter((entry) => entry.value.trim().length > 0);
+    if (entries.length === 0) return [];
+    // Models sometimes return [{"gap": 2, ...}, {"gap": 1, ...}]. Honour those numbers only when every
+    // non-empty entry carries one; otherwise fall back to the documented ascending array order.
+    if (entries.every((entry) => entry.gap !== undefined)) {
+      const byNumber = new Map<number, string>();
+      for (const entry of entries) {
+        if (!byNumber.has(entry.gap as number)) byNumber.set(entry.gap as number, entry.value);
+      }
+      return gapNumbers.map((number) => byNumber.get(number) ?? '');
+    }
+    return entries.map((entry) => entry.value);
+  }
+  // Also accept an object keyed by gap number, e.g. {"1": "...", "2": "..."}.
+  if (raw && typeof raw === 'object') {
+    const record = raw as Record<string, unknown>;
+    return gapNumbers.map((number) => stripCodeFences(asString(record[String(number)] ?? record[`gap${number}`] ?? '')));
+  }
+  if (typeof raw === 'string' && raw.trim()) return [stripCodeFences(raw)];
+  return [];
 }
 
 function buildQuestionBody(question: Question): string {
@@ -126,9 +192,9 @@ function buildQuestionBody(question: Question): string {
   } else if (question.type === 'fill-blank') {
     lines.push(`请只输出 JSON。answers 按顺序给出每个空的答案${question.blankCount > 0 ? `，共 ${question.blankCount} 个空` : ''}。`);
   } else if (question.type === 'code-fill' || question.type === 'code-fix' || question.type === 'programming') {
-    const gapMarks = [...new Set(question.codeTemplate.match(/\/\*__GAP\d+__\*\//g) ?? [])];
-    if (question.type === 'code-fill' && gapMarks.length > 0) {
-      lines.push(`请只输出 JSON。题目模板包含空位标记 ${gapMarks.join('、')}：请补全为完整、可独立编译运行的 C++17 程序，把答案填入对应位置，并在代码注释中写明每个空位应填写的代码；answer 可留空，explanation 简述思路。`);
+    const gapNumbers = question.type === 'code-fill' ? gapNumbersFromTemplate(question.codeTemplate) : [];
+    if (gapNumbers.length > 0) {
+      lines.push(gapModeInstructions(gapNumbers));
     } else if (question.type === 'code-fix') {
       lines.push('请只输出 JSON。code 为修正后的完整、可独立编译运行的 C++17 源码，并在注释中说明修改点；answer 可留空，explanation 简述思路。');
     } else {
@@ -431,13 +497,42 @@ export function parseAnswerText(question: Question, text: string): ParsedAnswer 
   const explanation = asString(object.explanation ?? object.reasoning ?? object.analysis ?? '');
   let files: GeneratedFile[] = [];
 
+  // Program-fill templates with concrete gap markers are never rewritten by the model. Only the
+  // gap answers are accepted and substituted into the original template, so comments, fixed code
+  // and formatting from the question page cannot drift or disappear.
+  const gapNumbers = hasGapTemplate(question) ? gapNumbersFromTemplate(question.codeTemplate) : [];
+  const gapMode = gapNumbers.length > 0;
+  let gapAnswers: string[] = [];
+  if (gapMode) {
+    gapAnswers = gapAnswersFromObject(object, gapNumbers);
+    const markerList = gapNumbers.map((number) => `/*__GAP${number}__*/`).join('、');
+    if (gapAnswers.length === 0) {
+      throw new AnswerParseError(
+        `本题为程序补全题，模板共有 ${gapNumbers.length} 个空（${markerList}）：请在 answers 中按空位编号从小到大返回 ${gapNumbers.length} 项代码片段，并保持模板其余内容不变`
+      );
+    }
+    const missingGaps = gapNumbers.filter((_number, index) => !(gapAnswers[index] ?? '').trim());
+    if (missingGaps.length > 0) {
+      throw new AnswerParseError(
+        `模板共有 ${gapNumbers.length} 个空（${markerList}），还缺少空位 ${missingGaps.map((number) => `/*__GAP${number}__*/`).join('、')} 的答案；请在 answers 中按空位编号从小到大返回全部 ${gapNumbers.length} 项`
+      );
+    }
+    if (gapAnswers.length > gapNumbers.length) {
+      warnings.push(`模板共有 ${gapNumbers.length} 个空，模型返回了 ${gapAnswers.length} 项，已保留前 ${gapNumbers.length} 项`);
+      gapAnswers = gapAnswers.slice(0, gapNumbers.length);
+    }
+    answers = gapAnswers;
+    code = fillCodeTemplate(question.codeTemplate, gapAnswers);
+    answer = '';
+  }
+
   // Some models put code in "answer" even for code questions. Move it only when it really looks
   // like source code; otherwise prose such as "不会写" would silently become a .cpp file.
-  if (!code && answer && ['code-fill', 'code-fix', 'programming'].includes(question.type) && looksLikeCpp(answer)) {
+  if (!gapMode && !code && answer && ['code-fill', 'code-fix', 'programming'].includes(question.type) && looksLikeCpp(answer)) {
     code = stripCodeFences(answer);
     answer = '';
   }
-  if (!code && Array.isArray(object.answers) && object.answers.length === 1 && ['code-fill', 'code-fix', 'programming'].includes(question.type)) {
+  if (!gapMode && !code && Array.isArray(object.answers) && object.answers.length === 1 && ['code-fill', 'code-fix', 'programming'].includes(question.type)) {
     const candidate = asString(object.answers[0]);
     if (looksLikeCpp(candidate)) code = stripCodeFences(candidate);
   }
@@ -486,10 +581,15 @@ export function parseAnswerText(question: Question, text: string): ParsedAnswer 
     }
     answer = answers.join('\n');
   } else if (question.type === 'code-fill' || question.type === 'code-fix' || question.type === 'programming') {
-    if (!code) throw new AnswerParseError('模型没有返回 C++ 代码');
-    code = code.trim();
-    if (!code) throw new AnswerParseError('模型没有返回 C++ 代码');
-    answer = answer || '';
+    if (gapMode) {
+      code = code.trim();
+      if (!code) throw new AnswerParseError('程序补全模板未能生成有效代码');
+    } else {
+      if (!code) throw new AnswerParseError('模型没有返回 C++ 代码');
+      code = code.trim();
+      if (!code) throw new AnswerParseError('模型没有返回 C++ 代码');
+      answer = answer || '';
+    }
   } else if (question.type === 'file-upload') {
     files = parseGeneratedFiles(object.files ?? object.upload_files ?? object.attachments ?? [], warnings);
     if (files.length === 0) throw new AnswerParseError('模型没有返回可提交的文件');

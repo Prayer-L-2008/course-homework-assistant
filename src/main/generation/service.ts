@@ -14,7 +14,15 @@ import type {
   UpdateQuestionRequest
 } from '../../shared/types';
 import { ApiError, chatWithRetries, type ChatMessage } from '../ai/client';
-import { AnswerParseError, buildQuestionMessages, loadQuestionImages, parseAnswerText, type PreparedImage } from '../ai/generate';
+import {
+  AnswerParseError,
+  buildQuestionMessages,
+  gapNumbersFromTemplate,
+  hasGapTemplate,
+  loadQuestionImages,
+  parseAnswerText,
+  type PreparedImage
+} from '../ai/generate';
 import { compileCheck, locateCompiler } from '../compiler';
 import { publishGeneration } from '../deliver/writer';
 import type { GenerationStore, LibraryStore, SettingsStore } from '../stores';
@@ -502,12 +510,16 @@ export class GenerationService {
           try {
             run.attempts += 1;
             await update();
+            const gapNumbers = hasGapTemplate(question) ? gapNumbersFromTemplate(question.codeTemplate) : [];
+            const repairInstruction = gapNumbers.length > 0
+              ? `本题模板包含空位标记（${gapNumbers.map((number) => `/*__GAP${number}__*/`).join('、')}），必须保持模板中空位以外的代码逐字不变。仍然只输出一个 JSON 对象：code 留空，在 answers 中按空位编号从小到大返回修正后的全部 ${gapNumbers.length} 项代码片段，保留 answer / explanation / warnings 字段。不要输出 Markdown 围栏。`
+              : '仍然只输出一个 JSON 对象，code 字段放修复后的完整源码，保留 answer / answers / explanation / warnings 字段。不要输出 Markdown 围栏。';
             const repairMessages: ChatMessage[] = [
               ...finalMsgs,
               { role: 'assistant', content: rawOutput.slice(0, 16000) },
               {
                 role: 'user',
-                content: `上面的 C++ 代码未通过 g++ 编译检查。编译器诊断如下：\n${compile.message ?? '（无诊断输出）'}\n\n请修正程序，使其能在 C++17 下完整编译。仍然只输出一个 JSON 对象，code 字段放修复后的完整源码，保留 answer / answers / explanation / warnings 字段。不要输出 Markdown 围栏。`
+                content: `上面的 C++ 代码未通过 g++ 编译检查。编译器诊断如下：\n${compile.message ?? '（无诊断输出）'}\n\n请修正程序，使其能在 C++17 下完整编译。${repairInstruction}`
               }
             ];
             const repairedRaw = await requestModel(repairMessages);

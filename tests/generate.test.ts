@@ -3,6 +3,9 @@ import {
   AnswerParseError,
   buildQuestionMessages,
   extractJsonObject,
+  fillCodeTemplate,
+  gapNumbersFromTemplate,
+  hasGapTemplate,
   parseAnswerText
 } from '../src/main/ai/generate';
 import { makeQuestion } from './fixtures';
@@ -239,5 +242,84 @@ describe('buildQuestionMessages', () => {
       expect(parts[1]).toEqual({ type: 'text', text: '图片：示例图' });
       expect(parts.some((part) => part.type === 'image_url')).toBe(true);
     }
+  });
+});
+
+describe('program-fill gap mode', () => {
+  const template = [
+    '#include <iostream>',
+    'int main() {',
+    '  int a = /*__GAP2__*/;',
+    '  int b = /*__GAP1__*/;',
+    '  // keep this comment and formatting',
+    '  return /*__GAP3__*/;',
+    '}'
+  ].join('\n');
+  const question = makeQuestion({
+    type: 'code-fill',
+    title: '补全程序',
+    codeTemplate: template,
+    blankCount: 3,
+    options: [],
+    contentText: '补全下面的程序，使输出正确。'
+  });
+
+  it('finds gap numbers in ascending order and only enables gap mode for code-fill templates', () => {
+    expect(gapNumbersFromTemplate(template)).toEqual([1, 2, 3]);
+    expect(gapNumbersFromTemplate(`${template} /*__GAP1__*/`)).toEqual([1, 2, 3]);
+    expect(hasGapTemplate(question)).toBe(true);
+    expect(hasGapTemplate(makeQuestion({ type: 'code-fill', codeTemplate: 'int main() { return 0; }' }))).toBe(false);
+    expect(hasGapTemplate(makeQuestion({ type: 'programming', codeTemplate: template }))).toBe(false);
+  });
+
+  it('fills gaps by number and leaves every other template character untouched', () => {
+    const filled = fillCodeTemplate(template, ['1 + 2', '10', '0']);
+    expect(filled).toBe(template.replace('/*__GAP2__*/', '10').replace('/*__GAP1__*/', '1 + 2').replace('/*__GAP3__*/', '0'));
+    expect(filled).toContain('  // keep this comment and formatting\n');
+    expect(filled).not.toContain('__GAP');
+  });
+
+  it('assembles code from numbered gap answers regardless of their array order', () => {
+    const raw = JSON.stringify({
+      answers: [
+        { gap: 3, code: '```cpp\n0\n```' },
+        { gap: 1, answer: '1 + 2' },
+        { gap: 2, value: '10' }
+      ],
+      code: '// model tried to rewrite the whole program and must be ignored',
+      explanation: '按空位填回模板'
+    });
+    const parsed = parseAnswerText(question, raw);
+    expect(parsed.answers).toEqual(['1 + 2', '10', '0']);
+    expect(parsed.code).toBe(fillCodeTemplate(template, ['1 + 2', '10', '0']));
+    expect(parsed.answer).toBe('');
+    expect(parsed.explanation).toBe('按空位填回模板');
+  });
+
+  it('accepts sequential answers and an object keyed by gap number', () => {
+    const sequential = parseAnswerText(question, JSON.stringify({ answers: ['1 + 2', '10', '0'] }));
+    expect(sequential.code).toBe(fillCodeTemplate(template, ['1 + 2', '10', '0']));
+    const keyed = parseAnswerText(question, JSON.stringify({ answers: { '1': '1 + 2', '2': '10', '3': '0' } }));
+    expect(keyed.code).toBe(sequential.code);
+  });
+
+  it('rejects missing or empty gap answers instead of producing partial code', () => {
+    expect(() => parseAnswerText(question, JSON.stringify({ answers: ['1 + 2', '10'] }))).toThrow(AnswerParseError);
+    expect(() => parseAnswerText(question, JSON.stringify({ answers: ['1 + 2', '10'] }))).toThrow(/3 个空/);
+    expect(() => parseAnswerText(question, JSON.stringify({ answers: [{ gap: 1, code: '1 + 2' }, { gap: 3, code: '0' }] }))).toThrow(/GAP2/);
+    expect(() => parseAnswerText(question, JSON.stringify({ code: 'int main() { return 0; }' }))).toThrow(/answers/);
+  });
+
+  it('tells the model to preserve the template verbatim and answer gap by gap', () => {
+    const messages = buildQuestionMessages(question, []);
+    const parts = messages[1].content;
+    const text = Array.isArray(parts) ? parts.map((part) => ('text' in part ? part.text : '')).join('\n') : String(parts);
+    expect(text).toContain('/*__GAP1__*/');
+    expect(text).toContain('/*__GAP2__*/');
+    expect(text).toContain('/*__GAP3__*/');
+    expect(text).toContain('禁止改写、删减、合并或重写模板中空位以外的任何代码');
+    expect(text).toContain('共 3 个空');
+    expect(text).toContain('code 留空');
+    expect(messages[0].content).toContain('/*__GAPn__*/');
   });
 });

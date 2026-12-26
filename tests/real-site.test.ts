@@ -161,6 +161,90 @@ describe('CourseGrading (希冀) inline objective questions', () => {
   });
 });
 
+describe('CourseGrading (希冀) live multiple-choice and single-choice pages', () => {
+  const multiUrl = `${ORIGIN}/assignment/optionList.jsp?proNum=1&assignID=1644`;
+  const multiHtml = `<!doctype html><html><head><title>课程作业平台</title></head><body>
+    <div id="cgcontainerID">
+      <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="/courselist.jsp?courseID=115">程序设计2026</a></li>
+        <li class="breadcrumb-item"><a href="/assignment/index.jsp?courseID=115&amp;assignID=1644">练习九 类与对象</a></li>
+        <li class="breadcrumb-item"><a href="/assignment/optionList.jsp?assignID=1644">多选题</a></li>
+        <li class="breadcrumb-item active">1. 类与对象的基础概念</li>
+      </ol>
+      <div class="mt-3"><div class="card"><div class="card-body">
+        <form name="answerForm23012" action="stuAnswerHandler.jsp" method="post">
+          <input type="hidden" name="problemID" value="23012">
+          <input type="hidden" name="assignID" value="1644">
+          <input type="hidden" name="wtime" value="0">
+          <div class="mb-3">1. 下列关于类与对象基础概念的说法，正确的有（ ）。</div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="answer1" value="A" id="cgOption0_23012A">
+            <span class="form-check-label" for="cgOption0_23012A">A. &nbsp;类是对象的抽象</span>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="answer1" value="B" id="cgOption0_23012B">
+            <span class="form-check-label" for="cgOption0_23012B">B. &nbsp;对象是类的实例</span>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="answer1" value="C" id="cgOption0_23012C">
+            <span class="form-check-label" for="cgOption0_23012C">C. &nbsp;一个类只能创建一个对象</span>
+          </div>
+          <div class="form-check">
+            <input class="form-check-input" type="checkbox" name="answer1" value="D" id="cgOption0_23012D">
+            <span class="form-check-label" for="cgOption0_23012D">D. &nbsp;类可以包含数据成员和成员函数</span>
+          </div>
+          <span id="saveTip23012">已提交</span>
+          <a href="javascript:void(0)" onclick="submitAnswer()">提交并继续下一道题</a>
+          <a href="/assignment/optionList.jsp?proNum=2&amp;assignID=1644">下一题</a>
+        </form>
+        <a href="/assignment/optionList.jsp?proNum=2&amp;assignID=1644">2. 类的访问权限与作用域</a>
+        <a href="/assignment/optionList.jsp?proNum=3&amp;assignID=1644">3. 类的实现</a>
+      </div></div></div>
+    </div>
+  </body></html>`;
+
+  it('classifies optionList.jsp and singleOptionList.jsp pages as questions instead of assignment lists', () => {
+    const classification = extractPageClassification(multiHtml, multiUrl);
+    expect(classification.kind).toBe('question');
+    expect(classification.questionItems).toBeUndefined();
+    expect(extractPageClassification(multiHtml, `${ORIGIN}/assignment/singleOptionList.jsp?proNum=1&assignID=1644`).kind).toBe('question');
+  });
+
+  it('extracts a checkbox multiple-choice question with span labels, clean stem, and all options', () => {
+    const detail = extractQuestionDetail(multiHtml, multiUrl, '1. 类与对象的基础概念', '多选题');
+    expect(detail.type).toBe('multiple-choice');
+    expect(detail.delivery).toBe('txt');
+    expect(detail.title).toBe('类与对象的基础概念');
+    expect(detail.options).toEqual([
+      { key: 'A', text: '类是对象的抽象' },
+      { key: 'B', text: '对象是类的实例' },
+      { key: 'C', text: '一个类只能创建一个对象' },
+      { key: 'D', text: '类可以包含数据成员和成员函数' }
+    ]);
+    expect(detail.contentText).toContain('下列关于类与对象基础概念的说法，正确的有');
+    expect(detail.contentText).not.toContain('A. 类是对象的抽象');
+    expect(detail.contentText).not.toContain('提交并继续下一道题');
+    expect(detail.contentText).not.toContain('已提交');
+    expect(detail.warnings.some((warning) => warning.includes('选项'))).toBe(false);
+  });
+
+  it('collects single-choice and multiple-choice links from an assignment page with canonical categories', () => {
+    const html = `<!doctype html><html><body><table>
+      <tr><td>1.</td><td><a href="/assignment/singleOptionList.jsp?proNum=1&amp;assignID=1644">类的封装</a></td><td>2.00</td><td>已提交</td></tr>
+      <tr><td>2.</td><td><a href="/assignment/optionList.jsp?proNum=1&amp;assignID=1644">类与对象的基础概念</a></td><td>2.00</td><td>已提交</td></tr>
+      <tr><td>3.</td><td><a href="/assignment/programFillGapList.jsp?proNum=1&amp;assignID=1644">实现分数形式的有理数存储</a></td><td>10.00</td><td>未提交</td></tr>
+    </table></body></html>`;
+    const items = extractXijiProblemLinks(parseHtml(html), `${ORIGIN}/assignment/index.jsp?courseID=115&assignID=1644`);
+    expect(items.map((item) => [item.category, item.number, item.title, item.questionUrl])).toEqual([
+      ['单选题', '1', '类的封装', `${ORIGIN}/assignment/singleOptionList.jsp?proNum=1&assignID=1644`],
+      ['多选题', '1', '类与对象的基础概念', `${ORIGIN}/assignment/optionList.jsp?proNum=1&assignID=1644`],
+      ['程序填空题', '1', '实现分数形式的有理数存储', `${ORIGIN}/assignment/programFillGapList.jsp?proNum=1&assignID=1644`]
+    ]);
+    const list = extractAssignmentList(html, `${ORIGIN}/assignment/index.jsp?courseID=115&assignID=1644`);
+    expect(list.items.map((item) => item.title)).toEqual(['类的封装', '类与对象的基础概念', '实现分数形式的有理数存储']);
+  });
+});
+
 describe('CourseGrading (希冀) detail pages', () => {
   it('uses the col-10 statement between breadcrumb and hr, skipping page footer chrome', () => {
     const html = `<!doctype html><html><head><title>编程题 - 课程作业平台</title></head><body>
@@ -264,6 +348,67 @@ int main() {
     expect(detail.codeTemplate).toContain('/*__GAP5__*/');
     expect(detail.codeTemplate).not.toContain('提交');
     expect(detail.codeTemplate).not.toContain('assignID');
+  });
+
+  it('reconstructs the real cgsoucecode template with gap wrappers and never leaks student answers or editor widgets', () => {
+    const html = `<!doctype html><html><body>
+      <div id="cgcontainerID">
+        <div id="cgcode_description-content"><div>1. 实现分数形式的有理数存储</div><p>补全有理数类的构造函数与加法运算符。</p></div>
+        <form id="uploadFORM" name="uploadFORM" action="showProcessMsg.jsp" method="post">
+          <input type="hidden" name="problemID" value="23011">
+          <input type="hidden" name="assignID" value="1644">
+          <div id="cgsoucecode" style="width:100%;height:100%">
+            <div style="background-color:#f9f9f9">
+              <code class="cgcode c++ hljs language-cpp">#include &lt;iostream&gt;
+using namespace std;
+class Rational {
+private:
+    int num, den;
+public:
+    Rational(int n = 0, int d = 1) {
+        num = </code>
+              <input type="hidden" name="answer1" id="answer1">
+              <span class="cg_gapwrap" data-hllang="c++"><pre class="cg_gap_hl" aria-hidden="true">n; den = d; }</pre><textarea name="answerInput1" rows="6" cols="60">// STUDENT_ATTEMPT_DO_NOT_LEAK_1</textarea></span>
+              <code class="cgcode c++ hljs language-cpp">
+        if (den &lt; 0) { num = -num; den = -den; }
+    }
+    friend Rational operator+(const Rational&amp; a, const Rational&amp; b) {
+        return Rational(</code>
+              <input type="hidden" name="answer2" id="answer2">
+              <span class="cg_gapwrap"><pre class="cg_gap_hl">a.num * b.den + b.num * a.den, a.den * b.den</pre><textarea name="answerInput2" rows="6" cols="60">// STUDENT_ATTEMPT_DO_NOT_LEAK_2</textarea></span>
+              <code class="cgcode c++ hljs language-cpp">);
+    }
+};
+int main() {
+    Rational a(1, 2), b(1, 3);
+    Rational c = a + b;
+    return 0;
+}</code>
+            </div>
+          </div>
+          <select id="language"><option selected>C++</option></select>
+          <div id="get-width" class="CodeMirror"><div class="CodeMirror-code">编辑器里的高亮复制内容不应进入模板</div></div>
+          <button id="cgSubmitBtn" type="submit">提交</button>
+        </form>
+      </div>
+    </body></html>`;
+    const url = `${ORIGIN}/assignment/programFillGapList.jsp?proNum=1&assignID=1644`;
+    const detail = extractQuestionDetail(html, url, '', '程序填空题');
+    expect(detail.type).toBe('code-fill');
+    expect(detail.delivery).toBe('cpp');
+    expect(detail.title).toBe('实现分数形式的有理数存储');
+    expect(detail.blankCount).toBe(2);
+    expect(detail.requiredLanguage).toBe('cpp');
+    expect(detail.codeTemplate).toContain('Rational(int n = 0, int d = 1) {');
+    expect(detail.codeTemplate).toContain('num = /*__GAP1__*/');
+    expect(detail.codeTemplate).toContain('return Rational(/*__GAP2__*/');
+    expect(detail.codeTemplate).toContain('if (den < 0) { num = -num; den = -den; }');
+    expect(detail.codeTemplate).toContain('int main() {');
+    expect(detail.codeTemplate).not.toContain('STUDENT_ATTEMPT_DO_NOT_LEAK');
+    expect(detail.codeTemplate).not.toContain('answerInput');
+    expect(detail.codeTemplate).not.toContain('cg_gapwrap');
+    expect(detail.codeTemplate).not.toContain('编辑器里的高亮复制内容');
+    expect(detail.codeTemplate).not.toContain('<textarea');
   });
 });
 

@@ -33,6 +33,7 @@ import type {
   SyncProgress,
   UpdateQuestionRequest
 } from '../shared/types';
+import { hasStaleQuestionCache } from '../shared/types';
 import type {
   ListModelsPayload,
   LoadAssignmentQuestionsRequest,
@@ -547,7 +548,8 @@ async function loadQuestionsForAssignment(assignmentId: string, force: boolean):
   const snapshot = libraryStore.get();
   const assignment = snapshot.assignments.find((item) => item.id === assignmentId);
   if (!assignment) throw new Error('作业不存在，请重新读取该课程的作业列表');
-  if (!force && (assignment.questionsLoaded === true || assignment.questions.length > 0)) return assignment;
+  const cached = assignment.questionsLoaded === true || assignment.questions.length > 0;
+  if (!force && cached && !hasStaleQuestionCache(assignment.questions)) return assignment;
   const course = snapshot.courses.find((item) => item.id === assignment.courseId);
   if (!course) throw new Error('课程信息不存在，请先刷新课程列表');
 

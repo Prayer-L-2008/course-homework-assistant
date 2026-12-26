@@ -43,6 +43,7 @@ import type {
   QuestionType,
   SyncProgress
 } from '../../../shared/types';
+import { hasStaleQuestionCache } from '../../../shared/types';
 import { QuestionDetailModal } from '../components/QuestionDetailModal';
 import {
   QUESTION_TYPE_OPTIONS,
@@ -369,6 +370,7 @@ export function WorkspacePage(props: WorkspacePageProps): JSX.Element {
   const didInitialExpandRef = useRef(false);
   const selectionAssignmentRef = useRef<string | null>(null);
   const selectionInitializedRef = useRef<string | null>(null);
+  const staleRefreshRef = useRef<Set<string>>(new Set());
 
   const courses = useMemo<Course[]>(() => {
     const map = new Map<string, Course>();
@@ -391,7 +393,10 @@ export function WorkspacePage(props: WorkspacePageProps): JSX.Element {
         name: selected.courseName || '未分类课程'
       }
     : null;
-  const questionsReady = Boolean(selected && (selected.questionsLoaded === true || selected.questions.length > 0));
+  const selectedStaleQuestions = Boolean(selected && selected.questions.length > 0 && hasStaleQuestionCache(selected.questions));
+  const questionsReady = Boolean(
+    selected && (selected.questionsLoaded === true || selected.questions.length > 0) && !selectedStaleQuestions
+  );
   const selectedLoadingQuestions = Boolean(selected && loadingQuestionId === selected.id);
   const selectedQuestionError = Boolean(selected && questionError?.assignmentId === selected.id);
 
@@ -542,14 +547,20 @@ export function WorkspacePage(props: WorkspacePageProps): JSX.Element {
 
   useEffect(() => {
     if (!selected) return;
-    if (selected.questionsLoaded === true) return;
+    if (selected.questionsLoaded === true && !selectedStaleQuestions) return;
     if (!auth.authenticated) return;
     if (loadingQuestionRef.current || sync.running) return;
     if (questionError?.assignmentId === selected.id) return;
+    if (selectedStaleQuestions) {
+      // Auto-refresh an old cache at most once per assignment in this window; if the page still
+      // cannot be parsed, the normal retry button remains available instead of looping.
+      if (staleRefreshRef.current.has(selected.id)) return;
+      staleRefreshRef.current.add(selected.id);
+    }
     void loadQuestions(selected.id, false);
     // The load flags and error are the only re-run triggers needed here; loadQuestions reads current props.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [auth.authenticated, loadingQuestionId, questionError, selected?.id, selected?.questionsLoaded, sync.running]);
+  }, [auth.authenticated, loadingQuestionId, questionError, selected?.id, selected?.questionsLoaded, selectedStaleQuestions, sync.running]);
 
   const toggleCourse = (courseId: string): void => {
     if (keyword) {
@@ -1034,7 +1045,9 @@ export function WorkspacePage(props: WorkspacePageProps): JSX.Element {
                             visibleItems.map((assignment) => {
                               const record = latestByAssignment.get(assignment.id);
                               const active = assignment.id === selectedId;
-                              const assignmentLoaded = assignment.questionsLoaded === true || assignment.questions.length > 0;
+                              const assignmentLoaded =
+                                (assignment.questionsLoaded === true || assignment.questions.length > 0) &&
+                                !hasStaleQuestionCache(assignment.questions);
                               return (
                                 <button
                                   key={assignment.id}
